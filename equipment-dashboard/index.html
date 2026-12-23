@@ -398,7 +398,7 @@ function renderEquipment() {
     if (q && ![d.設備編號, d.使用者, d.設備明細, d.目前位置, d.備註].join(' ').toLowerCase().includes(q)) return false;
     return true;
   });
-  rows.sort((a,b) => eqSort.dir * (a[eqSort.col]||'').toString().localeCompare((b[eqSort.col]||'').toString()));
+  rows.sort((a,b) => eqSort.dir * compareEqCol(a, b, eqSort.col));
   syncEqToggle();
   document.getElementById('eq-count').textContent = `共 ${rows.length} 筆` + (hiddenScrapped ? `(已隱藏 ${hiddenScrapped} 筆報廢)` : '');
   const cols = ['設備編號','設備類型','使用者','單位部門','狀態','購買日期','購買價格(NTD)','設備明細','目前位置'];
@@ -413,7 +413,7 @@ function renderEquipment() {
     html += `<td data-label="使用者">${escapeHtml(d.使用者)||'<span class="muted">—</span>'}${_userHoldMark}</td>`;
     html += `<td data-label="部門">${escapeHtml(d.單位部門)||'<span class="muted">—</span>'}</td>`;
     html += `<td data-label="狀態">${badge(d.狀態, statusCls(d.狀態))}</td>`;
-    html += `<td data-label="購買日期">${escapeHtml(d.購買日期)||'<span class="muted">—</span>'}</td>`;
+    html += `<td data-label="購買日期">${escapeHtml(formatDate(d.購買日期))||'<span class="muted">—</span>'}</td>`;
     html += `<td data-label="購買價格">${d['購買價格(NTD)'] ? Number(d['購買價格(NTD)']).toLocaleString() : '<span class="muted">—</span>'}</td>`;
     html += `<td data-label="設備明細">${escapeHtml(d.設備明細)||'<span class="muted">—</span>'}</td>`;
     html += `<td data-label="目前位置">${escapeHtml(d.目前位置)||'<span class="muted">—</span>'}</td>`;
@@ -445,6 +445,21 @@ function renderEquipment() {
       renderEquipment();
     };
   });
+}
+
+// 設備列表排序：購買日期照日期、購買價格照數字（空白一律排最後），其他照文字
+function compareEqCol(a, b, col) {
+  if (col === '購買日期') {
+    const da = formatDate(a.購買日期), db = formatDate(b.購買日期);
+    if (!da || !db) return (!da) - (!db);
+    return da.localeCompare(db);
+  }
+  if (col === '購買價格(NTD)') {
+    const pa = parseFloat(a[col]), pb = parseFloat(b[col]);
+    if (isNaN(pa) || isNaN(pb)) return isNaN(pa) - isNaN(pb);
+    return pa - pb;
+  }
+  return (a[col]||'').toString().localeCompare((b[col]||'').toString());
 }
 
 function renderEmployees() {
@@ -504,6 +519,12 @@ function holdBadgeSmall(holdStatus) {
   if (holdStatus === '保管中') return ' <span class="badge b-yellow">🔒保管</span>';
   if (holdStatus === '使用中') return ' <span class="badge b-green">使用</span>';
   return '';
+}
+
+// 今天的日期（本機時區）yyyy-mm-dd；toISOString() 是國際標準時間，台灣早上 8 點前會變成昨天
+function todayLocalISO() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 }
 
 // 任何日期值統一格式化成 yyyy-mm-dd;無法解析則回傳空字串
@@ -712,6 +733,9 @@ async function submitAddEquipment() {
     備註: document.getElementById('f-note').value
   };
   if (!data.設備編號 || !data.設備類型) { showToast('請填設備編號和類型', 'error'); return; }
+  if (DATA.equipment.some(x => String(x.設備編號).trim().toUpperCase() === data.設備編號.toUpperCase())) {
+    showToast(`設備編號 ${data.設備編號} 已經存在，請換一個`, 'error'); return;
+  }
   try {
     await api('addEquipment', {data});
     closeModal();
@@ -735,7 +759,7 @@ function openEditEquipment(id) {
     </div>
     <div class="field"><label>單位部門</label><select id="f-dept">${deptOptions(d.單位部門)}</select></div>
     <div class="field-row">
-      <div class="field"><label>購買日期</label><input type="date" id="f-date" value="${escapeAttr(d.購買日期)}"></div>
+      <div class="field"><label>購買日期</label><input type="date" id="f-date" value="${escapeAttr(formatDate(d.購買日期))}"></div>
       <div class="field"><label>購買價格(NTD)</label><input type="number" id="f-price" value="${escapeAttr(d['購買價格(NTD)'])}"></div>
     </div>
     <div class="field"><label>設備明細</label><input id="f-detail" value="${escapeAttr(d.設備明細)}"></div>
@@ -789,7 +813,7 @@ async function deleteEquipment(id) {
 function openTransfer(id) {
   const d = DATA.equipment.find(x => x.設備編號 === id);
   if (!d) return;
-  const today = new Date().toISOString().slice(0,10);
+  const today = todayLocalISO();
   showModal(`
     <h2>轉移設備 ${escapeHtml(id)}</h2>
     <p class="notice notice-info">會自動更新「設備主表」的使用者欄並新增一筆異動記錄</p>
@@ -860,7 +884,7 @@ function openMore(id) {
 
 function openScrap(id) {
   const d = DATA.equipment.find(x => x.設備編號 === id);
-  const today = new Date().toISOString().slice(0,10);
+  const today = todayLocalISO();
   showModal(`
     <h2>報廢設備 ${escapeHtml(id)}</h2>
     <p class="notice notice-error">會把設備狀態改為「已報廢」、清空使用者,並新增一筆報廢記錄</p>
@@ -894,7 +918,7 @@ async function submitScrap(id) {
 
 function openSendOut(id) {
   const d = DATA.equipment.find(x => x.設備編號 === id);
-  const today = new Date().toISOString().slice(0,10);
+  const today = todayLocalISO();
   showModal(`
     <h2>送出設備 ${escapeHtml(id)}</h2>
     <p class="notice notice-info">會把設備狀態改為「已送出」並新增一筆送出記錄</p>
@@ -1186,7 +1210,7 @@ function buildDeptSheet(deptName, items, today) {
     _setCell(ws, _ref(rowIdx, 1), d.設備類型 || '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 2), user, _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 3), d.單位部門 || deptName, _STYLE_CENTER);
-    _setCell(ws, _ref(rowIdx, 4), d.購買日期 || '', _STYLE_CENTER);
+    _setCell(ws, _ref(rowIdx, 4), formatDate(d.購買日期) || '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 5), price ? Number(price) : '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 6), remark, _STYLE_LEFT_WRAP);
     rowIdx++;
