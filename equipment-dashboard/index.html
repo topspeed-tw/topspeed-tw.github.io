@@ -413,7 +413,7 @@ function renderEquipment() {
     html += `<td data-label="使用者">${escapeHtml(d.使用者)||'<span class="muted">—</span>'}${_userHoldMark}</td>`;
     html += `<td data-label="部門">${escapeHtml(d.單位部門)||'<span class="muted">—</span>'}</td>`;
     html += `<td data-label="狀態">${badge(d.狀態, statusCls(d.狀態))}</td>`;
-    html += `<td data-label="購買日期">${escapeHtml(d.購買日期)||'<span class="muted">—</span>'}</td>`;
+    html += `<td data-label="購買日期">${escapeHtml(formatDate(d.購買日期))||'<span class="muted">—</span>'}</td>`;
     html += `<td data-label="購買價格">${d['購買價格(NTD)'] ? Number(d['購買價格(NTD)']).toLocaleString() : '<span class="muted">—</span>'}</td>`;
     html += `<td data-label="設備明細">${escapeHtml(d.設備明細)||'<span class="muted">—</span>'}</td>`;
     html += `<td data-label="目前位置">${escapeHtml(d.目前位置)||'<span class="muted">—</span>'}</td>`;
@@ -735,7 +735,7 @@ function openEditEquipment(id) {
     </div>
     <div class="field"><label>單位部門</label><select id="f-dept">${deptOptions(d.單位部門)}</select></div>
     <div class="field-row">
-      <div class="field"><label>購買日期</label><input type="date" id="f-date" value="${escapeAttr(d.購買日期)}"></div>
+      <div class="field"><label>購買日期</label><input type="date" id="f-date" value="${escapeAttr(formatDate(d.購買日期))}"></div>
       <div class="field"><label>購買價格(NTD)</label><input type="number" id="f-price" value="${escapeAttr(d['購買價格(NTD)'])}"></div>
     </div>
     <div class="field"><label>設備明細</label><input id="f-detail" value="${escapeAttr(d.設備明細)}"></div>
@@ -1186,7 +1186,7 @@ function buildDeptSheet(deptName, items, today) {
     _setCell(ws, _ref(rowIdx, 1), d.設備類型 || '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 2), user, _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 3), d.單位部門 || deptName, _STYLE_CENTER);
-    _setCell(ws, _ref(rowIdx, 4), d.購買日期 || '', _STYLE_CENTER);
+    _setCell(ws, _ref(rowIdx, 4), formatDate(d.購買日期) || '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 5), price ? Number(price) : '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 6), remark, _STYLE_LEFT_WRAP);
     rowIdx++;
