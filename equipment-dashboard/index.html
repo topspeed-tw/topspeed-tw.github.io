@@ -985,7 +985,7 @@ function openEditEmployee(name) {
   if (!e) return;
   showModal(`
     <h2>編輯員工 ${escapeHtml(name)}</h2>
-    <div class="field"><label>姓名(修改名字會把設備主表/異動記錄的相關欄位錯開,請先確認)</label><input id="f-name" value="${escapeAttr(e.姓名)}"></div>
+    <div class="field"><label>姓名(修改名字會一併更新設備主表和異動記錄)</label><input id="f-name" value="${escapeAttr(e.姓名)}"></div>
     <div class="field"><label>部門</label><select id="f-dept">${deptOptions(e.部門)}</select></div>
     <div class="field"><label>在職狀態</label><select id="f-status"><option value="在職"${e.在職狀態==='在職'?' selected':''}>在職</option><option value="已離職"${(e.在職狀態==='已離職'||e.在職狀態==='已離職/未知')?' selected':''}>已離職</option></select></div>
     <div class="modal-actions">
