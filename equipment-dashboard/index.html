@@ -1227,15 +1227,23 @@ function _composeRemark(d) {
 // ---- 設備多的部門排成一頁(照 7 月紙本的排法)----
 // 標題、建表日期、表頭、表格寬度都跟其他部門一樣是 100%;只把設備那幾列排緊、字縮小一點,
 // 日期貼著標題、表格貼著日期,表格下面的空白列縮小,下邊界縮小。
+// 排緊以後設備列還是太矮(字會被切掉),就整張不動,照原本讓 Excel 整頁縮小,至少每個字都看得清楚。
 const _PAGE_H_PT = 595.28;   // A4 橫式的高(pt)
-const _ROW_PT = 15;          // Excel 11 號字的預設列高(pt)
+const _ROW_PT = 15;          // 有字的列沒設高度時 Excel 給的高(11 號字;螢幕 DPI 不同是 14.4~15,取大的)
+const _ROW_BIG_PT = 16.5;    // 空白列、或有 12 號以上字的列沒設高度時(函式庫預設 12 號字,Excel 給 15.6~16.2,取大一點)
+const _MIN_FONT_PT = 8;      // 設備列的字最小 8 號;再小就不排緊
+const _ROW_PER_PT = 1.1;     // 列高至少是字級的 1.1 倍,中文上下才不會被格線切到
+const _NOTE_LINE_PT = 11;    // 換行的備註是 8 號字,Excel 實際每行約 10.8pt
 // wch(字元數)換成 pt:Calibri 11 一個字元 7px,另加 5px 邊距;1px = 0.75pt
 function _colPt(wch) { return (wch * 7 + 5) * 0.75; }
-// 估一段文字的寬度(pt):中文一個字 = 字級,空白 0.3 字,其他 0.56 字;寧可估寬一點
+// 估一段文字的寬度(pt),寧可估寬一點:中文、全形標點和 ①→※℃ 這類符號(Calibri 沒有,會改用中文字型)
+// 一個字 = 字級;emoji 再寬一點;空白 0.3 字;其他 0.56 字
 function _estTextPt(text, sz) {
   let w = 0;
   for (const ch of String(text)) {
-    if (ch.codePointAt(0) >= 0x2E80) w += sz;
+    const cp = ch.codePointAt(0);
+    if (cp >= 0x1F000) w += sz * 1.3;
+    else if (cp >= 0x2000) w += sz;
     else if (ch === ' ') w += sz * 0.3;
     else w += sz * 0.56;
   }
@@ -1245,64 +1253,90 @@ function _estTextPt(text, sz) {
 function _estLines(text, sz, colPt) {
   return String(text).split('\n').reduce((n, seg) => n + Math.max(1, Math.ceil(_estTextPt(seg, sz) / (colPt - 5))), 0);
 }
+// 這一列有沒有東西:有字、或有框線(例如簽章的底線)都算有
 function _rowEmpty(ws, r, ncol) {
-  for (let c = 0; c < ncol; c++) { const cell = ws[_ref(r, c)]; if (cell && cell.v !== '' && cell.v != null) return false; }
+  for (let c = 0; c < ncol; c++) {
+    const cell = ws[_ref(r, c)];
+    if (!cell) continue;
+    if (cell.v !== '' && cell.v != null) return false;
+    if (cell.s && cell.s.border) return false;
+  }
   return true;
+}
+// 沒設高度的列,Excel 會給多高(寧可估高)
+function _defaultRowPt(ws, r, ncol) {
+  if (_rowEmpty(ws, r, ncol)) return _ROW_BIG_PT;
+  for (let c = 0; c < ncol; c++) {
+    const cell = ws[_ref(r, c)];
+    const sz = cell && cell.s && cell.s.font && cell.s.font.sz;
+    if (sz && sz >= 12) return _ROW_BIG_PT;
+  }
+  return _ROW_PT;
 }
 function _withFont(style, sz, extraAlign) {
   const s = Object.assign({}, style, {font: Object.assign({}, style.font || {}, {sz})});
   if (extraAlign) s.alignment = Object.assign({}, style.alignment || {}, extraAlign);
   return s;
 }
-// firstData~lastData 是設備列,lastRow 是最後一列;放得下一頁就不動,回傳有沒有調整
+// firstData~lastData 是設備列,lastRow 是最後一個有東西的列。
+// 放得下一頁、或排緊以後設備列會太矮,就完全不動、回傳 false;有排緊回傳 true
 function _fitDeptSheet(ws, firstData, lastData, lastRow, colsWch) {
   const ncol = colsWch.length;
   const colPt = colsWch.map(_colPt);
   const rc = ncol - 1;                     // 備註欄
   const noteW = colPt[rc] - 5;
-  const rows = ws['!rows'] || (ws['!rows'] = []);
-  const hOf = r => (rows[r] && rows[r].hpt) || _ROW_PT;
+  const rows = ws['!rows'] || [];
+  const setH = r => (rows[r] && rows[r].hpt) || 0;
   const textAt = r => { const cell = ws[_ref(r, rc)]; return cell ? String(cell.v) : ''; };
+  const isData = r => r >= firstData && r <= lastData;
   // 1) 照原本 11 號字估整張的高度;放得下就跟其他部門一樣
   let total = 0;
   for (let r = 0; r <= lastRow; r++) {
-    total += (r >= firstData && r <= lastData) ? _estLines(textAt(r), 11, colPt[rc]) * _ROW_PT : hOf(r);
+    total += setH(r) || (isData(r) ? _estLines(textAt(r), 11, colPt[rc]) * _ROW_PT : _defaultRowPt(ws, r, ncol));
   }
   const m = ws['!margins'];
   if (total <= _PAGE_H_PT - (m.top + m.bottom) * 72) return false;
-  // 2) 下邊界縮小(上邊界不動,標題位置跟其他部門一樣);日期貼著標題、表格貼著日期;表格下的空白列縮小
-  ws['!margins'] = Object.assign({}, m, {bottom: 0.25, footer: 0.1});
-  for (let r = 1; r < firstData - 1; r++) if (_rowEmpty(ws, r, ncol)) rows[r] = {hpt: 1};
-  for (let r = lastData + 1; r <= lastRow; r++) if (_rowEmpty(ws, r, ncol)) rows[r] = {hpt: 3};
-  // 3) 備註縮到 7 號還一行放不下(或本來就分好幾行)的,換行、8 號字
-  const special = {};
+  // 2) 先算排緊以後每一列多高;算完確定可行才改,不可行就什麼都不動
+  const margins = Object.assign({}, m, {bottom: 0.25, footer: 0.1});  // 下邊界縮小;上邊界不動,標題位置跟其他部門一樣
+  const plan = new Map();                                              // 列 → 新的高度
+  for (let r = 1; r < firstData - 1; r++) if (_rowEmpty(ws, r, ncol)) plan.set(r, 1);      // 日期貼著標題、表格貼著日期
+  for (let r = lastData + 1; r <= lastRow; r++) if (_rowEmpty(ws, r, ncol)) plan.set(r, 3); // 表格下的空白列縮小
+  // 備註縮到 7 號還一行放不下(或本來就分好幾行)的,換行、8 號字
+  const special = new Map();
   for (let r = firstData; r <= lastData; r++) {
     const t = textAt(r);
-    if (t.includes('\n') || _estTextPt(t, 7) > noteW) special[r] = _estLines(t, 8, colPt[rc]) * 8 * 1.25 + 2;
+    if (t.includes('\n') || _estTextPt(t, 7) > noteW) special.set(r, Math.ceil((_estLines(t, 8, colPt[rc]) * _NOTE_LINE_PT + 2) * 10) / 10);
   }
-  // 4) 剩下的高度平均分給其他設備列,列高最多 15pt;字級跟著列高,最大 11 號
-  const usable = _PAGE_H_PT - (ws['!margins'].top + ws['!margins'].bottom) * 72 - 8;
+  // 剩下的高度平均分給其他設備列,最高 15pt
+  const usable = _PAGE_H_PT - (margins.top + margins.bottom) * 72 - 8;
   let fixed = 0, sp = 0, nNorm = 0;
   for (let r = 0; r <= lastRow; r++) {
-    if (r < firstData || r > lastData) fixed += hOf(r);
-    else if (special[r] != null) sp += special[r];
+    if (!isData(r)) fixed += plan.has(r) ? plan.get(r) : (setH(r) || _defaultRowPt(ws, r, ncol));
+    else if (special.has(r)) sp += special.get(r);
     else nNorm++;
   }
-  const rowH = Math.min(_ROW_PT, Math.floor((usable - fixed - sp) / Math.max(1, nNorm) * 10) / 10);
-  const sz = Math.max(6, Math.min(11, Math.floor(rowH / 1.07 * 2) / 2));
-  // 5) 套用:設備列字級、列高;備註太長的那格自己再縮小(最小 7 號),不換行
+  const left = usable - fixed - sp;
+  const rowH = nNorm ? Math.min(_ROW_PT, Math.floor(left / nNorm * 10) / 10) : _ROW_PT;
+  // 字級跟著列高,最大 11 號
+  const sz = Math.min(11, Math.floor(rowH / _ROW_PER_PT * 2 + 1e-9) / 2);
+  // 排緊還是放不下(長備註加起來就超過一頁,或設備列的字會小於 8 號):不動,讓 Excel 整頁縮小
+  if (left < 0 || sz < _MIN_FONT_PT) return false;
+  // 3) 套用
+  ws['!margins'] = margins;
+  ws['!rows'] = rows;
+  plan.forEach((h, r) => { rows[r] = {hpt: h}; });
   for (let r = firstData; r <= lastData; r++) {
     for (let c = 0; c < ncol; c++) {
       const cell = ws[_ref(r, c)];
       if (!cell || !cell.s) continue;
       if (c !== rc) { cell.s = _withFont(cell.s, sz); continue; }
-      if (special[r] != null) { cell.s = _withFont(cell.s, 8); continue; }
-      const t = textAt(r);
-      const need = _estTextPt(t, sz);
+      if (special.has(r)) { cell.s = _withFont(cell.s, 8); continue; }
+      // 備註太長的那格自己再縮小(最小 7 號),不換行
+      const need = _estTextPt(textAt(r), sz);
       const csz = need <= noteW ? sz : Math.max(7, Math.floor(sz * noteW / need * 2) / 2);
       cell.s = _withFont(cell.s, csz, {wrapText: false});
     }
-    rows[r] = {hpt: special[r] != null ? Math.max(rowH, Math.round(special[r] * 10) / 10) : rowH};
+    rows[r] = {hpt: special.has(r) ? Math.max(rowH, special.get(r)) : rowH};
   }
   return true;
 }
@@ -1418,8 +1452,8 @@ function buildDeptSheet(deptName, items, today) {
 
   // 列印邊界;橫式、一頁、水平置中在 _addPrintSetup() 補
   _applyPrintLayout(ws);
-  // 設備多、一頁放不下的部門:照 7 月紙本排緊(標題、日期、寬度不縮小)
-  if (items.length) _fitDeptSheet(ws, 5, lastDataRow, rowIdx, colsWch);
+  // 設備多、一頁放不下的部門:照 7 月紙本排緊(標題、日期、寬度不縮小)。rowIdx 是最後一列的下一列
+  if (items.length) _fitDeptSheet(ws, 5, lastDataRow, rowIdx - 1, colsWch);
 
   return ws;
 }
