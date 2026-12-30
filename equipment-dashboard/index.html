@@ -1186,7 +1186,8 @@ function _downloadBytes(bytes, filename) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  // Safari／iPhone 會先問要不要下載,太早撤銷會下載失敗;跟函式庫原本一樣等 60 秒
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 function _setCell(ws, ref, value, style) {
@@ -1333,7 +1334,7 @@ function buildDeptSheet(deptName, items, today) {
   ];
   ws['!rows'] = [{hpt: 28}];  // 標題列高度
 
-  // 列印時水平+垂直置中
+  // 列印邊界;橫式、一頁、水平置中在 _addPrintSetup() 補
   _applyPrintLayout(ws);
 
   return ws;
@@ -1381,7 +1382,7 @@ function buildStatsSheet(byDept, today) {
   ws['!cols'] = [{wch: 14}, ..._EXPORT_TYPES.map(()=>({wch: 11})), {wch: 10}];
   ws['!rows'] = [{hpt: 28}];
 
-  // 列印時水平+垂直置中
+  // 列印邊界;橫式、一頁、水平置中在 _addPrintSetup() 補
   _applyPrintLayout(ws);
   return ws;
 }
