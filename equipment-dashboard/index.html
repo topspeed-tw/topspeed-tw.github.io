@@ -1227,7 +1227,7 @@ function _composeRemark(d) {
 // ---- 設備多的部門排成一頁(照 7 月紙本的排法)----
 // 標題、建表日期、表頭、表格寬度都跟其他部門一樣是 100%;只把設備那幾列排緊、字縮小一點,
 // 日期貼著標題、表格貼著日期,表格下面的空白列縮小,下邊界縮小。
-// 排緊以後設備列還是太矮(字會被切掉),就整張不動,照原本讓 Excel 整頁縮小,至少每個字都看得清楚。
+// 排緊以後設備列的字會小於 8 號,就整張不動,照原本讓 Excel 整頁縮小。
 const _PAGE_H_PT = 595.28;   // A4 橫式的高(pt)
 const _ROW_PT = 15;          // 有字的列沒設高度時 Excel 給的高(11 號字;螢幕 DPI 不同是 14.4~15,取大的)
 const _ROW_BIG_PT = 16.5;    // 空白列、或有 12 號以上字的列沒設高度時(函式庫預設 12 號字,Excel 給 15.6~16.2,取大一點)
@@ -1236,22 +1236,64 @@ const _ROW_PER_PT = 1.1;     // 列高至少是字級的 1.1 倍,中文上下才
 const _NOTE_LINE_PT = 11;    // 換行的備註是 8 號字,Excel 實際每行約 10.8pt
 // wch(字元數)換成 pt:Calibri 11 一個字元 7px,另加 5px 邊距;1px = 0.75pt
 function _colPt(wch) { return (wch * 7 + 5) * 0.75; }
-// 估一段文字的寬度(pt),寧可估寬一點:中文、全形標點和 ①→※℃ 這類符號(Calibri 沒有,會改用中文字型)
-// 一個字 = 字級;emoji 再寬一點;空白 0.3 字;其他 0.56 字
+// 估一段文字的寬度(pt):照 Calibri 的字寬(以字級為 1),整體再多估 5%
+// 中文、全形和 Calibri 沒有的符號(— → ※ ℃ 等)一個字 = 字級;emoji、①② 更寬
+const _CALIBRI_W = (() => {
+  const m = {};
+  const set = (chars, w) => { for (const c of chars) m[c] = w; };
+  set(' ', 0.23);
+  set("iljI.,:;'!|`", 0.27);
+  set('-', 0.31);
+  set('frtJ()[]{}', 0.35);
+  set('sczx"/\\', 0.44);
+  set('aekvy?^~', 0.5);
+  set('0123456789_*+=<>#$', 0.51);
+  set('bdghnopqu', 0.53);
+  set('ABCEFKLPRSTXYZ', 0.58);
+  set('DGHNOQUV', 0.68);
+  set('mwMW@%&', 0.9);
+  return m;
+})();
+function _charW(ch) {
+  const cp = ch.codePointAt(0);
+  if (cp < 0x80) return _CALIBRI_W[ch] || 0.6;
+  if (cp >= 0x1F000) return 1.3;                    // emoji
+  if (cp >= 0x2460 && cp <= 0x24FF) return 1.4;     // ①② 圈圈數字
+  if (cp >= 0x2E80) return 1;                       // 中文、全形
+  if (cp >= 0x2010 && cp <= 0x2013) return 0.55;    // ‐ – 短的破折號
+  if (cp >= 0x2018 && cp <= 0x201F) return 0.5;     // ‘ ’ “ ” 彎引號
+  if (cp === 0x2022) return 0.55;                   // •
+  if (cp === 0x2026) return 0.75;                   // …
+  if (cp >= 0x2000) return 1;                       // — → ※ ℃ 等其他符號
+  return 0.65;                                      // é ü 等其他西文
+}
 function _estTextPt(text, sz) {
   let w = 0;
-  for (const ch of String(text)) {
-    const cp = ch.codePointAt(0);
-    if (cp >= 0x1F000) w += sz * 1.3;
-    else if (cp >= 0x2000) w += sz;
-    else if (ch === ' ') w += sz * 0.3;
-    else w += sz * 0.56;
-  }
-  return w * 1.05;
+  for (const ch of String(text)) w += _charW(ch);
+  return w * sz * 1.05;
 }
-// 一格要幾行(有換行符號就分段算)
+// 照 Excel 的換行估一格要幾行:中文每個字後面都可以斷,英數字只在空白或「-」後面斷;
+// 一個詞放不下就整個換到下一行,比一行還長的詞才從中間拆開
 function _estLines(text, sz, colPt) {
-  return String(text).split('\n').reduce((n, seg) => n + Math.max(1, Math.ceil(_estTextPt(seg, sz) / (colPt - 5))), 0);
+  const maxW = colPt - 5;
+  let lines = 0;
+  for (const seg of String(text).split(/\r?\n/)) {
+    const words = seg.match(/[\u2E80-\uFFFF]|[^\s\u2E80-\uFFFF-]*-|[^\s\u2E80-\uFFFF-]+|\s+/gu) || [];
+    let n = 1, w = 0;
+    for (const word of words) {
+      const ww = _estTextPt(word, sz);
+      if (/^\s+$/.test(word) || w + ww <= maxW) { w += ww; continue; }  // 行尾的空白可以超出去
+      if (w > 0) { n++; w = 0; }
+      if (ww <= maxW) { w = ww; continue; }
+      for (const ch of word) {                      // 比一行還長:一個字一個字排
+        const cw = _estTextPt(ch, sz);
+        if (w > 0 && w + cw > maxW) { n++; w = 0; }
+        w += cw;
+      }
+    }
+    lines += n;
+  }
+  return lines;
 }
 // 這一列有沒有東西:有字、或有框線(例如簽章的底線)都算有
 function _rowEmpty(ws, r, ncol) {
@@ -1289,13 +1331,13 @@ function _fitDeptSheet(ws, firstData, lastData, lastRow, colsWch) {
   const setH = r => (rows[r] && rows[r].hpt) || 0;
   const textAt = r => { const cell = ws[_ref(r, rc)]; return cell ? String(cell.v) : ''; };
   const isData = r => r >= firstData && r <= lastData;
-  // 1) 照原本 11 號字估整張的高度;放得下就跟其他部門一樣
+  // 1) 照原本 11 號字估整張的高度;放得下就跟其他部門一樣(留 8pt 緩衝,寧可排緊也不要讓 Excel 縮小)
   let total = 0;
   for (let r = 0; r <= lastRow; r++) {
     total += setH(r) || (isData(r) ? _estLines(textAt(r), 11, colPt[rc]) * _ROW_PT : _defaultRowPt(ws, r, ncol));
   }
   const m = ws['!margins'];
-  if (total <= _PAGE_H_PT - (m.top + m.bottom) * 72) return false;
+  if (total <= _PAGE_H_PT - (m.top + m.bottom) * 72 - 8) return false;
   // 2) 先算排緊以後每一列多高;算完確定可行才改,不可行就什麼都不動
   const margins = Object.assign({}, m, {bottom: 0.25, footer: 0.1});  // 下邊界縮小;上邊界不動,標題位置跟其他部門一樣
   const plan = new Map();                                              // 列 → 新的高度
