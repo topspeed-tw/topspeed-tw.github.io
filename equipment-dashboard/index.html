@@ -1087,6 +1087,13 @@ async function deleteType(name) {
 // ============ 匯出 Excel(各部門電腦設備清單) ============
 
 const _EXPORT_TYPES = ['桌上型電腦','筆記型電腦','iMac','MacBook','平板','智慧型手機','螢幕','電視','其他'];
+// 部門分頁與「統計」的排列順序(同紙本);不在清單裡的部門排在最後,照名稱排
+const _EXPORT_DEPT_ORDER = ['董事長室','財務部','保險部','數位行銷部','行銷企劃部','租賃事業部'];
+
+function _sortDepts(depts) {
+  const rank = d => { const i = _EXPORT_DEPT_ORDER.indexOf(d); return i < 0 ? _EXPORT_DEPT_ORDER.length : i; };
+  return depts.slice().sort((a, b) => (rank(a) - rank(b)) || (a < b ? -1 : a > b ? 1 : 0));
+}
 
 function _todayStrSlash() {
   const d = new Date();
@@ -1103,6 +1110,8 @@ const _STYLE_TITLE = {font:{bold:true, sz:16, color:{rgb:'2C3E50'}}, alignment:{
 const _STYLE_DATE = {font:{sz:11, color:{rgb:'7F8C8D'}}, alignment:{horizontal:'right', vertical:'center'}};
 const _STYLE_HEADER = {font:{bold:true, color:{rgb:'FFFFFF'}, sz:11}, fill:{fgColor:{rgb:'4A90E2'}}, alignment:{horizontal:'center', vertical:'center'}, border:_BORDER};
 const _STYLE_CENTER = {alignment:{horizontal:'center', vertical:'center'}, border:_BORDER};
+// 金額:千分位(數值照樣是數字,Excel 還能加總)
+const _STYLE_PRICE = {alignment:{horizontal:'center', vertical:'center'}, border:_BORDER, numFmt:'#,##0'};
 const _STYLE_LEFT_WRAP = {alignment:{horizontal:'left', vertical:'center', wrapText:true}, border:_BORDER};
 const _STYLE_NOTE_HOLD = {font:{italic:true, sz:10, color:{rgb:'888888'}}, alignment:{horizontal:'left'}};
 const _STYLE_STAT_HEADER = {font:{bold:true, color:{rgb:'FFFFFF'}}, fill:{fgColor:{rgb:'4A90E2'}}, alignment:{horizontal:'center', vertical:'center'}, border:_BORDER};
@@ -1123,25 +1132,62 @@ function _drawSignature(ws, row, col, maxCol) {
   }
 }
 
-// 列印設定:預設橫式 + 水平/垂直置中
-// 同時設定多個可能的屬性名稱以提高跨版本相容性
+// 列印邊界(xlsx-js-style 會寫入)
+// 注意:xlsx-js-style 1.2.0 不會寫入 !pageSetup / !printOptions,橫式、一頁、置中由 _addPrintSetup() 在存檔前補進去
 function _applyPrintLayout(ws) {
   ws['!margins'] = { left: 0.5, right: 0.5, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 };
-  // 橫式 A4(paperSize: 9 = A4)
-  ws['!pageSetup'] = {
-    orientation: 'landscape',
-    paperSize: 9,
-    fitToWidth: 1,
-    fitToHeight: 0,
-    scale: 100,
-    // 部分版本以這個屬性讀取
-    horizontalCentered: 1,
-    verticalCentered: 1
-  };
-  // 列印置中(標準 SheetJS / xlsx-js-style 寫入 <printOptions>)
-  ws['!printOptions'] = { horizontalCentered: true, verticalCentered: true };
-  // 強制以橫式呈現(預備鍵,部分 fork 會讀取)
-  ws['!sheetPr'] = ws['!sheetPr'] || {};
+}
+
+// 在每個工作表補上列印設定:A4 橫式、整張縮成一頁、水平置中
+// bytes 是 XLSX.write(..., {type:'array'}) 的結果;回傳改好的 Uint8Array
+function _addPrintSetup(bytes) {
+  const CFB = XLSX.CFB;
+  const zip = CFB.read(new Uint8Array(bytes), {type: 'array'});
+  const dec = new TextDecoder('utf-8');
+  const enc = new TextEncoder();
+  let done = 0;
+  zip.FullPaths.forEach((path, i) => {
+    if (!/\/xl\/worksheets\/sheet\d+\.xml$/.test(path)) return;
+    const entry = zip.FileIndex[i];
+    // 瀏覽器裡 content 可能是一般陣列,先轉成 Uint8Array
+    const raw = entry.content;
+    let xml = dec.decode(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
+    if (xml.indexOf('<pageSetup') >= 0) return;
+    // 縮成一頁要先在 sheetPr 打開 fitToPage
+    if (/<sheetPr\s*\/>/.test(xml)) {
+      xml = xml.replace(/<sheetPr\s*\/>/, '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+    } else if (/<sheetPr[\s>]/.test(xml)) {
+      xml = xml.replace(/<sheetPr([^>]*)>/, '<sheetPr$1><pageSetUpPr fitToPage="1"/>');
+    } else {
+      xml = xml.replace(/(<worksheet[^>]*>)/, '$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+    }
+    // 順序要照規格:printOptions → pageMargins → pageSetup
+    const setup = '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="1"/>';
+    if (/<pageMargins[^>]*\/>/.test(xml)) {
+      xml = xml.replace(/(<pageMargins[^>]*\/>)/, '<printOptions horizontalCentered="1"/>$1' + setup);
+    } else {
+      return;  // 沒有 pageMargins 就不動,避免放錯位置讓 Excel 打不開
+    }
+    entry.content = enc.encode(xml);
+    done++;
+  });
+  if (!done) throw new Error('找不到工作表,沒有加列印設定');
+  return CFB.write(zip, {fileType: 'zip', type: 'array'});
+}
+
+function _downloadBytes(bytes, filename) {
+  // CFB.write 在瀏覽器可能回一般陣列;一般陣列直接丟進 Blob 會變成文字,所以先轉成 Uint8Array
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const blob = new Blob([data], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Safari／iPhone 會先問要不要下載,太早撤銷會下載失敗;跟函式庫原本一樣等 60 秒
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 function _setCell(ws, ref, value, style) {
@@ -1211,7 +1257,10 @@ function buildDeptSheet(deptName, items, today) {
     _setCell(ws, _ref(rowIdx, 2), user, _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 3), d.單位部門 || deptName, _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 4), formatDate(d.購買日期) || '', _STYLE_CENTER);
-    _setCell(ws, _ref(rowIdx, 5), price ? Number(price) : '', _STYLE_CENTER);
+    // 金額存成數字、顯示千分位;原本就帶逗號的字串也認得,認不出來的照原字放
+    const priceNum = price ? Number(String(price).replace(/,/g, '')) : NaN;
+    if (Number.isFinite(priceNum)) _setCell(ws, _ref(rowIdx, 5), priceNum, _STYLE_PRICE);
+    else _setCell(ws, _ref(rowIdx, 5), price ? String(price) : '', _STYLE_CENTER);
     _setCell(ws, _ref(rowIdx, 6), remark, _STYLE_LEFT_WRAP);
     rowIdx++;
   });
@@ -1285,7 +1334,7 @@ function buildDeptSheet(deptName, items, today) {
   ];
   ws['!rows'] = [{hpt: 28}];  // 標題列高度
 
-  // 列印時水平+垂直置中
+  // 列印邊界;橫式、一頁、水平置中在 _addPrintSetup() 補
   _applyPrintLayout(ws);
 
   return ws;
@@ -1300,7 +1349,7 @@ function buildStatsSheet(byDept, today) {
   _setCell(ws, _ref(2, NCOL-1), `建表日期:${today}`, _STYLE_DATE);
   headers.forEach((h, i) => _setCell(ws, _ref(4, i), h, _STYLE_HEADER));
 
-  const depts = Object.keys(byDept).sort();
+  const depts = _sortDepts(Object.keys(byDept));
   const colTotals = new Array(_EXPORT_TYPES.length).fill(0);
   let grandTotal = 0;
   let rowIdx = 5;
@@ -1333,7 +1382,7 @@ function buildStatsSheet(byDept, today) {
   ws['!cols'] = [{wch: 14}, ..._EXPORT_TYPES.map(()=>({wch: 11})), {wch: 10}];
   ws['!rows'] = [{hpt: 28}];
 
-  // 列印時水平+垂直置中
+  // 列印邊界;橫式、一頁、水平置中在 _addPrintSetup() 補
   _applyPrintLayout(ws);
   return ws;
 }
@@ -1356,7 +1405,7 @@ async function exportExcel() {
       if (!byDept[dept]) byDept[dept] = [];
       byDept[dept].push(d);
     });
-    const deptOrder = Object.keys(byDept).sort();
+    const deptOrder = _sortDepts(Object.keys(byDept));
     deptOrder.forEach(dept => {
       const ws = buildDeptSheet(dept, byDept[dept].slice(), today);
       let name = dept.slice(0, 31).replace(/[\\\/\?\*\[\]:]/g, '_');
@@ -1368,7 +1417,15 @@ async function exportExcel() {
     XLSX.utils.book_append_sheet(wb, wsStats, '統計');
 
     const filename = `各部門電腦設備清單_${fileDate}.xlsx`;
-    XLSX.writeFile(wb, filename);
+    // 先補列印設定(橫式、一頁、置中)再下載;補失敗就照舊直接匯出,不讓匯出壞掉
+    let bytes = null;
+    try {
+      bytes = _addPrintSetup(XLSX.write(wb, {bookType: 'xlsx', type: 'array'}));
+    } catch (err) {
+      console.warn('列印設定沒加上,照舊匯出', err);
+    }
+    if (bytes) _downloadBytes(bytes, filename);
+    else XLSX.writeFile(wb, filename);
     showToast('已匯出 ' + filename, 'success');
   } catch (e) {
     console.error(e);
